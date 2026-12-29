@@ -1,0 +1,29 @@
+{
+  "name": "skiff-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev:api": "tsx watch --env-file=../.env src/api.ts",
+    "dev:worker": "tsx watch --env-file=../.env src/worker.ts",
+    "dev:proxy": "tsx watch --env-file=../.env src/proxy.ts"
+  },
+  "dependencies": {
+    "bullmq": "^6.9.3",
+    "fastify": "^5.12.10",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Tests complets : vrai dépôt Git, vrais conteneurs, PostgreSQL et Redis.
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: skiff, POSTGRES_PASSWORD: skiff, POSTGRES_DB: skiff_test }
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U skiff"
+          --health-interval 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6380:6379"]
+    env:
+      TEST_DATABASE_URL: postgres://skiff:skiff@localhost:5433/skiff_test
+      TEST_REDIS_URL: redis://localhost:6380/13
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+  cli:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12"
+      - run: terraform fmt -check
+      - run: terraform init -backend=false
+      - run: terraform validate
+
+  # Suit le README : installe Skiff, puis met en ligne un vrai dépôt public.
+  compose:
+    runs-on: ubuntu-latest
+    needs: [server, web, cli]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Démarrage
+        run: |
+          bash scripts/init.sh > /dev/null
+          docker compose up --build -d --wait --wait-timeout 180
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors localhost:3000/login > /dev/null
+      - name: Mise en ligne d'un dépôt
+        run: |
+          token=$(grep ADMIN_TOKEN .env | cut -d= -f2)
+          api() { curl -fsS "localhost:4000$1" -H "authorization: Bearer $token" "${@:2}"; }
+          api /projects -H 'content-type: application/json' \
+            -d '{"slug":"demo","repo_url":"https://github.com/octocat/Spoon-Knife","branch":"main"}' | jq .slug
+          id=$(api /projects/demo/deployments -X POST | jq -r .id)
+          for _ in $(seq 60); do
+            status=$(api "/deployments/$id" | jq -r .status)
+            echo "$status"
+            case "$status" in ready) break ;; failed) exit 1 ;; esac
+            sleep 3
+          done
+          curl -fsS -H 'Host: demo.localhost' localhost:8080 | grep -i '<html'
+      - if: failure()
+        run: docker compose logs --tail 80
+
+  # Vrai cluster Kubernetes jetable : la plateforme démarre avec les fichiers de k8s/.
+  kubernetes:
+    runs-on: ubuntu-latest
+    needs: [server, web]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: skiff
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12"
+      - name: Secrets avec Terraform
+        working-directory: infra/terraform
+        run: |
+          terraform init
+          terraform apply -auto-approve -var context=kind-skiff -var registry_user=ci -var registry_password=ci
+      - name: Installation
+        run: |
+          docker build -t skiff-server:ci server
+          docker build -t skiff-web:ci web
+          kind load docker-image skiff-server:ci skiff-web:ci --name skiff
+          kubectl kustomize k8s \
+            | sed 's|registry.example.com/skiff/\(server\|web\):latest|skiff-\1:ci|' \
+            | kubectl apply -f -
+          kubectl -n skiff rollout status statefulset/postgres --timeout=180s
+          for name in api worker proxy web; do
+            kubectl -n skiff rollout status "deployment/$name" --timeout=240s
+          done
+      - if: failure()
+        run: |
+          kubectl -n skiff get all,events
+          kubectl -n skiff describe pods | tail -120

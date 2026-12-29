@@ -1,0 +1,23 @@
+# Une application publiée reçoit du trafic du proxy et du worker, et rien d'autre.
+# Elle peut appeler Internet, mais ni le réseau interne ni les autres applications.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: apps, namespace: skiff-apps }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: skiff } }
+          podSelector:
+            matchExpressions: [{ key: app, operator: In, values: [proxy, worker] }]
+      ports: [{ port: 8080 }]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]

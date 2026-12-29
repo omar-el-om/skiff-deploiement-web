@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: skiff
+---
+# Les applications publiées vivent à part de la plateforme.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: skiff-apps
+  labels:
+    pod-security.kubernetes.io/enforce: baseline

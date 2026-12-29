@@ -1,0 +1,82 @@
+name: skiff
+
+x-server: &server
+  build: ./server
+  image: skiff-server
+  environment:
+    DATABASE_URL: postgres://skiff:${POSTGRES_PASSWORD:?Lance scripts/init.sh}@postgres:5432/skiff
+    REDIS_URL: redis://redis:6379
+    ADMIN_TOKEN: ${ADMIN_TOKEN:?Lance scripts/init.sh}
+    ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Lance scripts/init.sh}
+    PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:4000}
+    DOCKER_NETWORK: skiff-apps
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: skiff
+      POSTGRES_DB: skiff
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Lance scripts/init.sh}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U skiff"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  api:
+    <<: *server
+    ports: ["4000:4000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/healthz"]
+      interval: 5s
+      start_period: 20s
+
+  worker:
+    <<: *server
+    command: node dist/worker.js
+    # Accès à Docker = contrôle total de la machine. Le worker n'expose aucun
+    # port, et l'API, elle, n'a pas cet accès.
+    user: root
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    networks: [default, apps]
+    stop_grace_period: 2m
+
+  proxy:
+    <<: *server
+    command: node dist/proxy.js
+    ports: ["8080:8080"]
+    networks: [default, apps]
+    depends_on:
+      api: { condition: service_healthy }
+
+  web:
+    build: ./web
+    environment:
+      SKIFF_API_URL: http://api:4000
+    ports: ["3000:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+networks:
+  # Réseau des applications publiées : la base de données n'y est pas.
+  apps:
+    name: skiff-apps
+
+volumes:
+  pgdata:
+  redisdata:

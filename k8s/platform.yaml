@@ -1,0 +1,162 @@
+# Remplace example.com et le registre avant de déployer.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: skiff, namespace: skiff }
+data:
+  REDIS_URL: redis://redis:6379
+  RUNTIME: kubernetes
+  K8S_NAMESPACE: skiff-apps
+  REGISTRY: registry.example.com/apps
+  BASE_DOMAIN: apps.example.com
+  PUBLIC_API_URL: https://api.skiff.example.com
+  PUBLIC_APPS_SCHEME: https
+  PUBLIC_APPS_PORT: "443"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: skiff }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: api
+          image: skiff-server
+          envFrom: [{ configMapRef: { name: skiff } }]
+          env:
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: skiff, key: postgres-password } } }
+            - { name: DATABASE_URL, value: "postgres://skiff:$(POSTGRES_PASSWORD)@postgres:5432/skiff" }
+            - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: skiff, key: admin-token } } }
+            - { name: ENCRYPTION_KEY, valueFrom: { secretKeyRef: { name: skiff, key: encryption-key } } }
+          ports: [{ containerPort: 4000 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 4000 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 384Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: skiff }
+spec: { selector: { app: api }, ports: [{ port: 4000 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker, namespace: skiff }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: worker } }
+  template:
+    metadata: { labels: { app: worker } }
+    spec:
+      serviceAccountName: worker
+      terminationGracePeriodSeconds: 900
+      containers:
+        - name: worker
+          image: skiff-server
+          command: [node, dist/worker.js]
+          envFrom: [{ configMapRef: { name: skiff } }]
+          env:
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: skiff, key: postgres-password } } }
+            - { name: DATABASE_URL, value: "postgres://skiff:$(POSTGRES_PASSWORD)@postgres:5432/skiff" }
+            - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: skiff, key: admin-token } } }
+            - { name: ENCRYPTION_KEY, valueFrom: { secretKeyRef: { name: skiff, key: encryption-key } } }
+            - { name: DOCKER_HOST, value: "tcp://127.0.0.1:2375" }
+            # Certificat du cluster, pour parler à l'API Kubernetes.
+            - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            - { name: DOCKER_CONFIG, value: /docker }
+            - { name: BUILDX_CONFIG, value: /tmp/buildx }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 512Mi } }
+          volumeMounts: [{ name: registry, mountPath: /docker, readOnly: true }]
+        # Docker dans son propre conteneur, joignable seulement depuis ce pod.
+        # Il doit être privilégié : à placer sur un nœud réservé aux builds.
+        - name: docker
+          image: docker:27-dind
+          args: [--host=tcp://127.0.0.1:2375, --tls=false]
+          securityContext: { privileged: true }
+          resources: { requests: { cpu: 500m, memory: 1Gi }, limits: { memory: 4Gi } }
+          volumeMounts: [{ name: images, mountPath: /var/lib/docker }]
+      volumes:
+        - name: images
+          emptyDir: { sizeLimit: 20Gi }
+        - name: registry
+          secret:
+            secretName: registry
+            items: [{ key: .dockerconfigjson, path: config.json }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: proxy, namespace: skiff }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: proxy } }
+  template:
+    metadata: { labels: { app: proxy } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: proxy
+          image: skiff-server
+          command: [node, dist/proxy.js]
+          envFrom: [{ configMapRef: { name: skiff } }]
+          env:
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: skiff, key: postgres-password } } }
+            - { name: DATABASE_URL, value: "postgres://skiff:$(POSTGRES_PASSWORD)@postgres:5432/skiff" }
+            - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: skiff, key: admin-token } } }
+            - { name: ENCRYPTION_KEY, valueFrom: { secretKeyRef: { name: skiff, key: encryption-key } } }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 384Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: proxy, namespace: skiff }
+spec: { selector: { app: proxy }, ports: [{ port: 8080 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: skiff }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: web
+          image: skiff-web
+          env:
+            - { name: SKIFF_API_URL, value: "http://api:4000" }
+            - { name: COOKIE_SECURE, value: "true" }
+          ports: [{ containerPort: 3000 }]
+          readinessProbe: { httpGet: { path: /login, port: 3000 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 384Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: skiff }
+spec: { selector: { app: web }, ports: [{ port: 3000 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: skiff
+  namespace: skiff
+  annotations:
+    # Le journal en direct reste ouvert longtemps.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - { hosts: [skiff.example.com, api.skiff.example.com], secretName: skiff-tls }
+    # Un certificat « * » demande une validation DNS (cert-manager, DNS-01).
+    - { hosts: ["*.apps.example.com"], secretName: apps-tls }
+  rules:
+    - host: skiff.example.com
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 3000 } } } }] }
+    - host: api.skiff.example.com
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: api, port: { number: 4000 } } } }] }
+    - host: "*.apps.example.com"
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: proxy, port: { number: 8080 } } } }] }
