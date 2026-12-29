@@ -161,3 +161,6 @@ jobs:
         run: |
           kubectl -n skiff get all,events
           kubectl -n skiff describe pods | tail -120
+          for name in api worker proxy web; do
+            kubectl -n skiff logs "deployment/$name" --tail 40 || true
+          done

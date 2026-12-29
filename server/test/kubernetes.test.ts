@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -67,4 +68,11 @@ it("arrêter une application déjà supprimée ne pose pas de problème", async 
   missing = true;
   await runtime.stop(ID);
   expect(calls.map((c) => c.method)).toEqual(["DELETE", "DELETE", "DELETE"]);
+});
+
+it("la plateforme refuse les variables ajoutées par Kubernetes (API_PORT=tcp://...)", () => {
+  const files = readFileSync(new URL("../../k8s/platform.yaml", import.meta.url), "utf8").split("\n---\n");
+  const deployments = files.filter((f) => f.includes("kind: Deployment"));
+  expect(deployments).toHaveLength(4);
+  for (const deployment of deployments) expect(deployment).toMatch(/^ {6}enableServiceLinks: false$/m);
 });

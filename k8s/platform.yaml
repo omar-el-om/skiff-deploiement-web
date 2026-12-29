@@ -1,4 +1,7 @@
 # Remplace example.com et le registre avant de déployer.
+#
+# enableServiceLinks: false partout : sinon Kubernetes ajoute aux conteneurs des variables
+# comme API_PORT=tcp://..., qui écrasent les réglages de Skiff.
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: skiff, namespace: skiff }
@@ -22,6 +25,7 @@ spec:
     metadata: { labels: { app: api } }
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false
       containers:
         - name: api
           image: skiff-server
@@ -51,6 +55,7 @@ spec:
     metadata: { labels: { app: worker } }
     spec:
       serviceAccountName: worker
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 900
       containers:
         - name: worker
@@ -95,6 +100,7 @@ spec:
     metadata: { labels: { app: proxy } }
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false
       containers:
         - name: proxy
           image: skiff-server
@@ -124,6 +130,7 @@ spec:
     metadata: { labels: { app: web } }
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false
       containers:
         - name: web
           image: skiff-web
