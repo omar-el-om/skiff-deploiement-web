@@ -32,3 +32,9 @@ réservé, séparé des autres charges.
 
 Mets le tableau de bord et les applications sur deux domaines différents, comme GitHub le
 fait avec `github.io` : une application publiée ne partage alors rien avec le tableau de bord.
+
+## Ce qui est vérifié
+
+La CI installe la plateforme sur un cluster jetable, puis appelle son API et son tableau de bord.
+La publication d'une application sur Kubernetes n'est testée qu'avec une fausse API Kubernetes :
+elle demande un registre d'images, absent de la CI. Avec Docker, le parcours complet est testé.

@@ -138,13 +138,25 @@ jobs:
           docker build -t skiff-server:ci server
           docker build -t skiff-web:ci web
           kind load docker-image skiff-server:ci skiff-web:ci --name skiff
+          # Images locales, et moins de processeur réservé : le serveur de test n'a que 2 cœurs.
           kubectl kustomize k8s \
-            | sed 's|registry.example.com/skiff/\(server\|web\):latest|skiff-\1:ci|' \
+            | sed -E 's#registry\.example\.com/skiff/(server|web):latest#skiff-\1:ci#; s#cpu: 500m#cpu: 100m#' \
             | kubectl apply -f -
           kubectl -n skiff rollout status statefulset/postgres --timeout=180s
+          kubectl -n skiff rollout status statefulset/redis --timeout=180s
           for name in api worker proxy web; do
             kubectl -n skiff rollout status "deployment/$name" --timeout=240s
           done
+      - name: Appel de l'API et du tableau de bord
+        run: |
+          kubectl -n skiff port-forward service/api 4000:4000 &
+          kubectl -n skiff port-forward service/web 3000:3000 &
+          sleep 5
+          token=$(kubectl -n skiff get secret skiff -o jsonpath='{.data.admin-token}' | base64 -d)
+          curl -fsS localhost:4000/projects -H "authorization: Bearer $token" \
+            -H 'content-type: application/json' \
+            -d '{"slug":"demo","repo_url":"https://github.com/octocat/Spoon-Knife"}' | jq .url
+          curl -fsS localhost:3000/login | grep -q '<html'
       - if: failure()
         run: |
           kubectl -n skiff get all,events
